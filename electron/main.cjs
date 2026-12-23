@@ -317,15 +317,12 @@ async function getDailyBriefsDir() {
   return path.join(path.dirname(await getTodoPath()), "daily-briefs");
 }
 
+// Uses the system time zone, the same as the renderer, so "today" matches everywhere.
 function getLocalDateString(date = new Date()) {
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  });
-
-  return formatter.format(date);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 async function getDailyBrief(date = getLocalDateString()) {
@@ -552,7 +549,6 @@ async function chooseDataDirectory(parentWindow = null) {
 async function appendAgentLog(message) {
   const logPath = await getLogPath();
   const stamp = new Date().toLocaleString("zh-CN", {
-    timeZone: "America/Los_Angeles",
     hour12: false
   });
   await fs.mkdir(path.dirname(logPath), { recursive: true });
@@ -818,55 +814,9 @@ function setMousePassthrough(win, passthrough) {
     return;
   }
 
+  // forward: true keeps sending mouse moves to the page while clicks pass through,
+  // so the page can turn clicks back on when the pointer enters the lock button.
   win.setIgnoreMouseEvents(passthrough, { forward: true });
-}
-
-function stopLockHitTest(win) {
-  if (win.todoLockHitTestTimer) {
-    clearInterval(win.todoLockHitTestTimer);
-    win.todoLockHitTestTimer = null;
-  }
-}
-
-function updateLockedMousePassthrough(win) {
-  if (win.isDestroyed() || !win.todoLockedForPassthrough) {
-    return;
-  }
-
-  const rect = win.todoLockButtonRect;
-  if (!rect) {
-    setMousePassthrough(win, true);
-    return;
-  }
-
-  const cursor = screen.getCursorScreenPoint();
-  const insideLockButton = (
-    cursor.x >= rect.x &&
-    cursor.x <= rect.x + rect.width &&
-    cursor.y >= rect.y &&
-    cursor.y <= rect.y + rect.height
-  );
-
-  setMousePassthrough(win, !insideLockButton);
-}
-
-function setLockedMousePassthrough(win, locked) {
-  if (win.isDestroyed()) {
-    return;
-  }
-
-  win.todoLockedForPassthrough = locked;
-  stopLockHitTest(win);
-
-  if (!locked) {
-    setMousePassthrough(win, false);
-    return;
-  }
-
-  updateLockedMousePassthrough(win);
-  win.todoLockHitTestTimer = setInterval(() => {
-    updateLockedMousePassthrough(win);
-  }, 50);
 }
 
 function revealWindow(win) {
@@ -915,12 +865,6 @@ function createWindow() {
     }
 
     revealWindow(win);
-    win.setAlwaysOnTop(true, "floating");
-    setTimeout(() => {
-      if (!win.isDestroyed()) {
-        win.setAlwaysOnTop(false);
-      }
-    }, 1200);
   };
 
   win.once("ready-to-show", showWindow);
@@ -945,7 +889,6 @@ function createWindow() {
 
   win.on("moved", () => clampWindowToScreen(win));
   win.on("resized", () => clampWindowToScreen(win));
-  win.on("closed", () => stopLockHitTest(win));
 
   win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedUrl) => {
     appendAgentLog(`Window page failed to load: ${errorCode} ${errorDescription} ${validatedUrl}`).catch(() => {});
@@ -1161,7 +1104,7 @@ ipcMain.handle("window:set-mouse-passthrough", (event, passthrough) => {
     return false;
   }
 
-  setLockedMousePassthrough(win, Boolean(passthrough));
+  setMousePassthrough(win, Boolean(passthrough));
   return true;
 });
 
@@ -1172,21 +1115,4 @@ ipcMain.handle("window:set-brief-mode", (event, open) => {
   }
 
   return setBriefWindowMode(win, Boolean(open));
-});
-
-ipcMain.handle("window:set-lock-button-rect", (event, rect) => {
-  const win = BrowserWindow.fromWebContents(event.sender);
-  if (!win || !rect) {
-    return false;
-  }
-
-  const bounds = win.getBounds();
-  win.todoLockButtonRect = {
-    x: Math.round(bounds.x + rect.x),
-    y: Math.round(bounds.y + rect.y),
-    width: Math.round(rect.width),
-    height: Math.round(rect.height)
-  };
-  updateLockedMousePassthrough(win);
-  return true;
 });
