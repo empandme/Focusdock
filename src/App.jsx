@@ -1,26 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
+import {
+  ACTIVE_SECTIONS,
+  DATE_PATTERN,
+  createTask,
+  emptySections,
+  getLocalDateString,
+  normalizeSections,
+  parseTaskContent,
+  parseTodo,
+  reconcileTaskIds,
+  serializeTodo
+} from "./todoMarkdown.js";
 
-const SECTION_ORDER = ["Inbox", "Todo", "Done"];
-const ACTIVE_SECTIONS = ["Todo", "Inbox"];
-const TODO_SECTION_DEFINITIONS = [
-  { key: "Inbox", headings: ["Inbox", "收件箱"] },
-  { key: "Todo", headings: ["Todo", "待办"] },
-  { key: "Done", headings: ["Done", "完成", "已完成"] }
-];
-const TODO_SECTION_TITLES = {
-  en: { Inbox: "Inbox", Todo: "Todo", Done: "Done", documentTitle: "Todo" },
-  zh: { Inbox: "收件箱", Todo: "待办", Done: "完成", documentTitle: "待办" }
-};
-const LEGACY_SECTION_MAP = {
-  Today: "Todo",
-  Future: "Todo",
-  Waiting: "Todo",
-  Later: "Todo"
-};
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const INLINE_DATE_PATTERN = /(?:^|\s)@(\d{4}-\d{2}-\d{2})\s*$/;
+
 const BRIEF_SECTION_DEFINITIONS = [
   { key: "today", titleKey: "brief.section.today", headings: ["今天", "Today"] },
   { key: "approachingDeadlines", titleKey: "brief.section.approachingDeadlines", headings: ["临近截止", "Approaching Deadlines"] },
@@ -167,103 +161,6 @@ function translate(language, key, replacements = {}) {
   );
 }
 
-function normalizeSection(section) {
-  if (LEGACY_SECTION_MAP[section]) {
-    return LEGACY_SECTION_MAP[section];
-  }
-
-  return TODO_SECTION_DEFINITIONS.find(definition => definition.headings.includes(section))?.key || null;
-}
-
-function getTodoHeadingLanguage(heading) {
-  if (TODO_SECTION_DEFINITIONS.some(definition => definition.headings[0] === heading)) {
-    return "en";
-  }
-
-  if (TODO_SECTION_DEFINITIONS.some(definition => definition.headings.slice(1).includes(heading))) {
-    return "zh";
-  }
-
-  return null;
-}
-
-function detectTodoLanguage(markdown) {
-  const scores = { en: 0, zh: 0 };
-
-  for (const line of markdown.split(/\r?\n/)) {
-    const title = line.match(/^#\s+(.+?)\s*$/);
-    if (title && title[1].trim() === TODO_SECTION_TITLES.zh.documentTitle) {
-      scores.zh += 1;
-    }
-
-    const heading = line.match(/^##\s+(.+?)\s*$/);
-    if (!heading) {
-      continue;
-    }
-
-    const language = getTodoHeadingLanguage(heading[1].trim());
-    if (language) {
-      scores[language] += 1;
-    }
-  }
-
-  return scores.zh > scores.en ? "zh" : "en";
-}
-
-function emptySections() {
-  return SECTION_ORDER.reduce((acc, section) => {
-    acc[section] = [];
-    return acc;
-  }, {});
-}
-
-function getLocalDateString(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function parseTaskMetadata(rawText) {
-  const metadata = {};
-  for (const match of rawText.matchAll(/<!--\s*([\s\S]*?)\s*-->/g)) {
-    const body = match[1];
-    const sourceSection = body.match(/from:([^\s]+)/);
-    const dueDate = body.match(/\bdue:(\d{4}-\d{2}-\d{2})\b/);
-
-    if (sourceSection) {
-      metadata.sourceSection = normalizeSection(sourceSection[1]);
-    }
-    if (dueDate && DATE_PATTERN.test(dueDate[1])) {
-      metadata.dueDate = dueDate[1];
-    }
-  }
-
-  return metadata;
-}
-
-function stripMetadata(rawText) {
-  return rawText.replace(/\s*<!--[\s\S]*?-->/g, "").trim();
-}
-
-function parseTaskContent(rawText) {
-  const metadata = parseTaskMetadata(rawText);
-  let text = stripMetadata(rawText);
-  let dueDate = metadata.dueDate;
-  const inlineDate = text.match(INLINE_DATE_PATTERN);
-
-  if (inlineDate && DATE_PATTERN.test(inlineDate[1])) {
-    dueDate = inlineDate[1];
-    text = text.replace(INLINE_DATE_PATTERN, "").trim();
-  }
-
-  return {
-    dueDate,
-    sourceSection: metadata.sourceSection,
-    text
-  };
-}
-
 function getDisplayDate(dateString) {
   if (!DATE_PATTERN.test(dateString || "")) {
     return "";
@@ -271,106 +168,6 @@ function getDisplayDate(dateString) {
 
   const [, month, day] = dateString.split("-");
   return `${Number(month)}.${Number(day)}`;
-}
-
-function sortActiveTasks(tasks) {
-  return [...tasks].sort((a, b) => {
-    if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) {
-      return a.dueDate.localeCompare(b.dueDate);
-    }
-
-    if (a.dueDate && !b.dueDate) {
-      return -1;
-    }
-
-    if (!a.dueDate && b.dueDate) {
-      return 1;
-    }
-
-    return 0;
-  });
-}
-
-function normalizeSections(sections) {
-  const activeTasks = [
-    ...(sections.Todo || []),
-    ...(sections.Inbox || [])
-  ];
-
-  return {
-    ...sections,
-    Todo: sortActiveTasks(activeTasks.filter(task => task.dueDate).map(task => ({
-      ...task,
-      sourceSection: "Todo"
-    }))),
-    Inbox: activeTasks.filter(task => !task.dueDate).map(task => ({
-      ...task,
-      sourceSection: "Inbox"
-    })),
-    Done: sections.Done || []
-  };
-}
-
-function parseTodo(markdown) {
-  const sections = emptySections();
-  let current = null;
-
-  for (const line of markdown.split(/\r?\n/)) {
-    const heading = line.match(/^##\s+(.+?)\s*$/);
-    if (heading) {
-      const headingName = heading[1].trim();
-      const section = normalizeSection(headingName);
-      current = section ? { section, headingName } : null;
-      continue;
-    }
-
-    const task = line.match(/^-\s+\[([ xX])\]\s+(.+?)\s*$/);
-    if (task && current) {
-      const parsed = parseTaskContent(task[2]);
-      const dueDate = parsed.dueDate || (current.headingName === "Today" ? getLocalDateString() : undefined);
-      const targetSection = current.section === "Done"
-        ? "Done"
-        : dueDate ? "Todo" : "Inbox";
-      const sourceSection = current.section === "Done"
-        ? normalizeSection(parsed.sourceSection) || (dueDate ? "Todo" : "Inbox")
-        : targetSection;
-
-      sections[targetSection].push({
-        id: crypto.randomUUID(),
-        checked: task[1].toLowerCase() === "x",
-        dueDate,
-        sourceSection,
-        text: parsed.text
-      });
-    }
-  }
-
-  return normalizeSections(sections);
-}
-
-function serializeTodo(sections, todoLanguage = "en") {
-  const titles = TODO_SECTION_TITLES[todoLanguage] || TODO_SECTION_TITLES.en;
-  const lines = [`# ${titles.documentTitle}`, ""];
-
-  SECTION_ORDER.forEach((section, sectionIndex) => {
-    lines.push(`## ${titles[section]}`);
-    const tasks = sections[section] || [];
-    tasks.forEach(task => {
-      const checked = section === "Done" || task.checked ? "x" : " ";
-      const metadata = [];
-      if (section === "Done") {
-        metadata.push(`from:${normalizeSection(task.sourceSection) || (task.dueDate ? "Todo" : "Inbox")}`);
-      }
-      const inlineDate = task.dueDate && DATE_PATTERN.test(task.dueDate) ? ` @${task.dueDate}` : "";
-      const comment = metadata.length > 0 ? ` <!-- ${metadata.join(" ")} -->` : "";
-      lines.push(`- [${checked}] ${task.text}${inlineDate}${comment}`);
-    });
-    if (sectionIndex < SECTION_ORDER.length - 1) {
-      lines.push("");
-    }
-  });
-
-  return `${lines.join("\n")}\n`;
 }
 
 function normalizeBriefHeading(heading) {
@@ -680,8 +477,10 @@ function TaskItem({ t, task, section, onToggle, onTextChange, onDeleteDone }) {
   const isDoneSection = section === "Done";
 
   useEffect(() => {
-    setDraft(task.text);
-  }, [task.text]);
+    if (!editing) {
+      setDraft(task.text);
+    }
+  }, [editing, task.text]);
 
   const commit = () => {
     const next = draft.trim();
@@ -764,33 +563,70 @@ function App({ language, t, onToggleLanguage }) {
   const [selectedBriefCandidates, setSelectedBriefCandidates] = useState([]);
   const [briefCandidateDrafts, setBriefCandidateDrafts] = useState({});
   const saveTimer = useRef(null);
+  // The file content the current sections are based on (last read or last successful write).
   const currentMarkdownRef = useRef("");
+  // Always the latest sections, so a delayed save writes what is on screen now.
+  const sectionsRef = useRef(sections);
+  // Local changes not yet handed to the main process.
+  const dirtyRef = useRef(false);
+  const savingRef = useRef(false);
+  const saveChainRef = useRef(Promise.resolve());
+  const pendingLogsRef = useRef([]);
+  const reloadAfterSaveRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const loadTodoRef = useRef(null);
   const dateInputRef = useRef(null);
   const dragState = useRef(null);
   const lockResizeTimer = useRef(null);
-  const lockButtonRef = useRef(null);
+  const lockHoveredRef = useRef(false);
   const taskListRef = useRef(null);
+
+  const applySections = useCallback(nextSections => {
+    sectionsRef.current = nextSections;
+    setSections(nextSections);
+  }, []);
+
+  const showStatus = useCallback((message, duration) => {
+    setStatus(message);
+    window.setTimeout(() => setStatus(current => (current === message ? "" : current)), duration);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
 
     const loadTodo = async () => {
+      const seq = ++loadSeqRef.current;
       const markdown = await window.todoShell.readTodo();
-      if (mounted) {
-        const parsedSections = parseTodo(markdown);
-        currentMarkdownRef.current = markdown;
-        setSections(parsedSections);
+      if (!mounted || seq !== loadSeqRef.current) {
+        return;
       }
+
+      // Our own write echoing back, or nothing changed.
+      if (markdown === currentMarkdownRef.current) {
+        return;
+      }
+
+      // A local save is pending: don't overwrite what's on screen. The save compares against
+      // the file and reports a conflict if it really changed; otherwise reload once it's done.
+      if (dirtyRef.current || savingRef.current) {
+        reloadAfterSaveRef.current = true;
+        return;
+      }
+
+      currentMarkdownRef.current = markdown;
+      applySections(reconcileTaskIds(sectionsRef.current, parseTodo(markdown)));
     };
 
+    loadTodoRef.current = loadTodo;
     loadTodo();
     const unsubscribe = window.todoShell.onTodoChanged(loadTodo);
 
     return () => {
       mounted = false;
+      loadTodoRef.current = null;
       unsubscribe();
     };
-  }, []);
+  }, [applySections]);
 
   useEffect(() => {
     let mounted = true;
@@ -851,7 +687,8 @@ function App({ language, t, onToggleLanguage }) {
       taskListRef.current?.scrollTo({ top: 0 });
       lockResizeTimer.current = window.setTimeout(() => {
         window.todoShell.setWindowLocked(true);
-        window.todoShell.setMousePassthrough(true);
+        // Clicks pass through to the desktop, except while the pointer is on the lock button.
+        window.todoShell.setMousePassthrough(!lockHoveredRef.current);
       }, 55);
       return () => window.clearTimeout(lockResizeTimer.current);
     }
@@ -872,24 +709,21 @@ function App({ language, t, onToggleLanguage }) {
     window.todoShell.setMousePassthrough(false);
   }, [briefOpen, locked]);
 
-  useEffect(() => {
-    const updateLockButtonRect = () => {
-      if (!lockButtonRef.current) {
-        return;
-      }
+  // While locked the window ignores the mouse, but Electron still forwards mouse moves
+  // (setIgnoreMouseEvents with forward: true), so these events fire and turn clicks back on
+  // only over the lock button.
+  const handleLockButtonEnter = useCallback(() => {
+    lockHoveredRef.current = true;
+    if (locked) {
+      window.todoShell.setMousePassthrough(false);
+    }
+  }, [locked]);
 
-      const rect = lockButtonRef.current.getBoundingClientRect();
-      window.todoShell.setLockButtonRect({
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height
-      });
-    };
-
-    updateLockButtonRect();
-    window.addEventListener("resize", updateLockButtonRect);
-    return () => window.removeEventListener("resize", updateLockButtonRect);
+  const handleLockButtonLeave = useCallback(() => {
+    lockHoveredRef.current = false;
+    if (locked) {
+      window.todoShell.setMousePassthrough(true);
+    }
   }, [locked]);
 
   const startWindowDrag = useCallback(async event => {
@@ -936,31 +770,63 @@ function App({ language, t, onToggleLanguage }) {
     }
   }, []);
 
-  const saveSections = useCallback((nextSections, logMessage) => {
-    const normalizedSections = normalizeSections(nextSections);
-    setSections(normalizedSections);
+  // Saves run one at a time. Each save reads the base markdown when it actually starts,
+  // so it is always the result of the previous save, never a stale copy.
+  const flushSave = useCallback(async () => {
+    if (!dirtyRef.current) {
+      return;
+    }
 
-    window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(async () => {
-      const baseMarkdown = currentMarkdownRef.current;
-      const nextMarkdown = serializeTodo(normalizedSections, detectTodoLanguage(baseMarkdown));
+    dirtyRef.current = false;
+    savingRef.current = true;
+    const baseMarkdown = currentMarkdownRef.current;
+    const logs = pendingLogsRef.current.splice(0);
+    const nextMarkdown = serializeTodo(sectionsRef.current, { baseMarkdown });
+
+    try {
       const result = await window.todoShell.writeTodoSafe(nextMarkdown, baseMarkdown || undefined);
       if (result.conflict) {
+        // The file was changed outside the app: the file wins, as before.
+        window.clearTimeout(saveTimer.current);
+        dirtyRef.current = false;
+        pendingLogsRef.current = [];
         currentMarkdownRef.current = result.markdown;
-        setSections(parseTodo(result.markdown));
-        setStatus(t("status.updatedExternally"));
-        window.setTimeout(() => setStatus(""), 1500);
+        applySections(reconcileTaskIds(sectionsRef.current, parseTodo(result.markdown)));
+        showStatus(t("status.updatedExternally"), 1500);
         return;
       }
 
       currentMarkdownRef.current = result.markdown || nextMarkdown;
-      if (logMessage) {
-        await window.todoShell.appendLog(logMessage);
+      for (const message of logs) {
+        await window.todoShell.appendLog(message);
       }
-      setStatus(t("status.saved"));
-      window.setTimeout(() => setStatus(""), 1200);
+      showStatus(t("status.saved"), 1200);
+    } catch (error) {
+      // Keep the change so the next save retries it.
+      console.error(error);
+      dirtyRef.current = true;
+      pendingLogsRef.current.unshift(...logs);
+    } finally {
+      savingRef.current = false;
+      if (reloadAfterSaveRef.current && !dirtyRef.current) {
+        reloadAfterSaveRef.current = false;
+        loadTodoRef.current?.();
+      }
+    }
+  }, [applySections, showStatus, t]);
+
+  const saveSections = useCallback((nextSections, logMessage) => {
+    applySections(normalizeSections(nextSections));
+    dirtyRef.current = true;
+    if (logMessage) {
+      pendingLogsRef.current.push(logMessage);
+    }
+
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      saveChainRef.current = saveChainRef.current.then(flushSave, flushSave);
     }, 180);
-  }, [t]);
+  }, [applySections, flushSave]);
 
   const addTask = useCallback(() => {
     const text = newTask.trim();
@@ -975,13 +841,12 @@ function App({ language, t, onToggleLanguage }) {
       ...sections,
       [targetSection]: [
         ...sections[targetSection],
-        {
-          id: crypto.randomUUID(),
-          checked: false,
+        createTask({
           dueDate,
           sourceSection: targetSection,
-          text: parsed.text
-        }
+          text: parsed.text,
+          comments: parsed.comments
+        })
       ]
     };
 
@@ -1131,13 +996,12 @@ function App({ language, t, onToggleLanguage }) {
 
       const parsed = parseTaskContent(candidate.text);
       const targetSection = parsed.dueDate ? "Todo" : "Inbox";
-      nextSections[targetSection].push({
-        id: crypto.randomUUID(),
-        checked: false,
+      nextSections[targetSection].push(createTask({
         dueDate: parsed.dueDate,
         sourceSection: targetSection,
-        text: parsed.text
-      });
+        text: parsed.text,
+        comments: parsed.comments
+      }));
       addedCount += 1;
     });
 
@@ -1261,11 +1125,12 @@ function App({ language, t, onToggleLanguage }) {
               </svg>
             </button>
             <button
-              ref={lockButtonRef}
               className="lock-window-button"
               aria-label={locked ? t("app.unlockWindow") : t("app.lockWindow")}
               aria-pressed={locked}
               onClick={() => setLocked(isLocked => !isLocked)}
+              onMouseEnter={handleLockButtonEnter}
+              onMouseLeave={handleLockButtonLeave}
             >
               <svg viewBox="0 0 16 16" aria-hidden="true">
                 <rect x="3.2" y="6.8" width="9.6" height="6.4" rx="1.4" />

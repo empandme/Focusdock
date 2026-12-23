@@ -24,6 +24,5 @@ contextBridge.exposeInMainWorld("todoShell", {
   closeCurrentWindow: () => ipcRenderer.invoke("window:close-current"),
   setWindowLocked: locked => ipcRenderer.invoke("window:set-locked", locked),
   setBriefWindowMode: open => ipcRenderer.invoke("window:set-brief-mode", open),
-  setMousePassthrough: passthrough => ipcRenderer.invoke("window:set-mouse-passthrough", passthrough),
-  setLockButtonRect: rect => ipcRenderer.invoke("window:set-lock-button-rect", rect)
+  setMousePassthrough: passthrough => ipcRenderer.invoke("window:set-mouse-passthrough", passthrough)
 });
